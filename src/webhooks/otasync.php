@@ -16,10 +16,9 @@ function jsonResponse(int $code, array $body): void
 function detectEventType(array $reservation, bool $existsInDb): string
 {
     $status = $reservation['status'] ?? '';
-    $dateCanceled = $reservation['date_canceled'] ?? null;
     $isDeleted = (int)($reservation['is_deleted'] ?? 0);
 
-    if ($status === 'cancelled' || $dateCanceled !== null || $isDeleted === 1) {
+    if ($status === 'cancelled' || $isDeleted === 1) {
         return 'cancelled';
     }
     return $existsInDb ? 'updated' : 'created';
@@ -31,15 +30,11 @@ if ($rawInput === false || $rawInput === '') {
     exit;
 }
 
-$payload = json_decode($rawInput, true);
+$reservation = json_decode($rawInput, true);
 if (json_last_error() !== JSON_ERROR_NONE) {
     jsonResponse(400, ['ok' => false, 'error' => 'Invalid JSON']);
     exit;
 }
-
-$reservation = null;
-
-$reservation = $payload;
 
 if (!$reservation || empty($reservation['id_reservations'])) {
     jsonResponse(400, ['ok' => false, 'error' => 'Invalid payload: missing id_reservations or reservation data']);
@@ -64,18 +59,6 @@ mysqli_stmt_close($stmt);
 $existsInDb = (bool)$localRow;
 $eventType = detectEventType($reservation, $existsInDb);
 
-$et = strtolower($eventType);
-$createdTypes = ['reservation.created', 'created', 'new'];
-$updatedTypes = ['reservation.updated', 'updated', 'change', 'modified'];
-$cancelledTypes = ['reservation.cancelled', 'cancelled', 'cancel', 'deleted'];
-
-$normalizedType = match (true) {
-    in_array($et, $createdTypes, true) => 'created',
-    in_array($et, $updatedTypes, true) => 'updated',
-    in_array($et, $cancelledTypes, true) => 'cancelled',
-    default => $existsInDb ? 'updated' : 'created',
-};
-
 mysqli_begin_transaction($db);
 try {
     $stmt = mysqli_prepare($db, "
@@ -83,7 +66,7 @@ try {
         VALUES (?, ?, ?, ?, NOW())
     ");
     $payloadJson = json_encode($reservation, JSON_UNESCAPED_UNICODE);
-    mysqli_stmt_bind_param($stmt, 'siss', $payloadHash, $reservationId, $normalizedType, $payloadJson);
+    mysqli_stmt_bind_param($stmt, 'siss', $payloadHash, $reservationId, $eventType, $payloadJson);
     $inserted = mysqli_stmt_execute($stmt);
     mysqli_stmt_close($stmt);
 
@@ -100,7 +83,7 @@ try {
     batchInsertOrUpdateReservations($db, [$reservation], $currency);
 
     $oldHash = $localRow['payload_hash'] ?? null;
-    auditLog($db, $reservationId, $normalizedType, $oldHash, $payloadHash);
+    auditLog($db, $reservationId, $eventType, $oldHash, $payloadHash);
 
     mysqli_commit($db);
 } catch (Throwable $e) {
@@ -112,6 +95,6 @@ try {
 
 jsonResponse(200, [
     'ok' => true,
-    'event_type' => $normalizedType,
+    'event_type' => $eventType,
     'reservation_id' => $reservationId,
 ]);
